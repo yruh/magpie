@@ -583,6 +583,33 @@ func TestRelayDeltaRefusedGoesWhole(t *testing.T) {
 	}
 }
 
+// A streaming HTTP relay that sends response.metadata or keepalive before
+// response.created still passes prevEchoed when response.created echoes
+// previous_response_id.
+func TestRelayStreamDeltaAfterResponseMetadataPrelude(t *testing.T) {
+	up := newPrevUp(t, func(n int, body []byte) (int, string, string) {
+		r := keptReplyAfter(n, body)
+		created, _ := sjsonSet(r, "output", []any{})
+		return 200, "text/event-stream",
+			"event: response.metadata\ndata: {\"type\":\"response.metadata\",\"headers\":{\"x-codex-turn-state\":\"ts-1\"}}\n\n" +
+				"event: codex.response.metadata\ndata: {\"type\":\"codex.response.metadata\",\"headers\":{\"x-models-etag\":\"W/\\\"e1\\\"\"}}\n\n" +
+				"event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n" +
+				"event: response.created\ndata: {\"type\":\"response.created\",\"response\":" + created + "}\n\n" +
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + r + "}\n\n"
+	})
+	s := prevSandbox(t, provider.Provider{ID: "relay", Name: "Relay", Key: "k", Models: []string{"m1"}, Responses: up.srv.URL + "/v1"})
+	askResponses(t, s, "", `{"model":"relay/m1","stream":true,"input":"first turn"}`)
+	rec := askResponses(t, s, "", `{"model":"relay/m1","stream":true,"previous_response_id":"resp_up1","input":"second turn"}`)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "answer 2") {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	q := up.last()
+	in, _ := json.Marshal(q["input"])
+	if up.calls() != 2 || q["previous_response_id"] != "resp_up1" || strings.Contains(string(in), "first turn") {
+		t.Fatalf("%d calls, prev %v input %s; want the new input alone after resp_up1", up.calls(), q["previous_response_id"], in)
+	}
+}
+
 // sjsonSet is doc with key set to v.
 func sjsonSet(doc, key string, v any) (string, error) {
 	var m map[string]any

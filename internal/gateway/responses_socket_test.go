@@ -242,7 +242,7 @@ func httpsAt(t *testing.T, f *fakeSocketBackend, id, host, sock string) *atomic.
 	}))
 	t.Cleanup(up.Close)
 	p := provider.Provider{ID: id, Name: id, Key: "sk-" + id, Models: []string{"m1"}, Responses: "https://" + host + "/v1", Socket: sock,
-		InsecureTLS: true, Resolve: map[string][]string{host: {up.Listener.Addr().String()}}}
+		Proxy: "direct", InsecureTLS: true, Resolve: map[string][]string{host: {up.Listener.Addr().String()}}}
 	if err := provider.Save(p); err != nil {
 		t.Fatal(err)
 	}
@@ -509,5 +509,42 @@ func TestRelaySocketErrorGoesOverHTTP(t *testing.T) {
 	codexShunMu.Unlock()
 	if left := time.Until(until); left < codexRelayShun-time.Minute {
 		t.Errorf("left to HTTP for %s, want %s", left, codexRelayShun)
+	}
+}
+
+// A relay (e.g. codex-proxy-rs) that sends response.metadata ahead of
+// codex.response.metadata and response.created must not trip
+// codexDeltaIgnored before response.created arrives with the echoed
+// previous_response_id.
+func TestRelayDeltaAfterResponseMetadataPrelude(t *testing.T) {
+	socketOn(t)
+	f := &fakeSocketBackend{keep: true, whole: true}
+	reply := keptReply(f)
+	f.frames = func(turn socketTurn) []string {
+		return append([]string{
+			`{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-meta"}}`,
+			`{"type":"codex.response.metadata","headers":{"x-models-etag":"W/\"meta\""}}`,
+			`{"type":"keepalive"}`,
+		}, reply(turn)...)
+	}
+	httpsAt(t, f, "relay", "relay.example", provider.SocketAuto)
+
+	relayPost(t, keptTurn("conv-meta", "relay/m1", userPing))
+	rec := relayPost(t, keptTurn("conv-meta", "relay/m1", userPing, asstPong, userAgain))
+	if posts, sockets := f.counts(); posts != 0 || sockets != 2 {
+		t.Fatalf("%d posts, %d socket turns; want delta accepted on first try without whole retry", posts, sockets)
+	}
+	t2 := f.turn(1)
+	if got := gjson.GetBytes(t2.msg, "previous_response_id").String(); got != "resp-1" || len(gjson.GetBytes(t2.msg, "input").Array()) != 1 {
+		t.Fatalf("turn 2: %s; want a delta after resp-1", t2.msg)
+	}
+	if got := rec.Body.String(); strings.Count(got, "event: response.created\n") != 1 || !strings.Contains(got, `"id":"resp-2"`) {
+		t.Errorf("unexpected stream body: %s", got)
+	}
+	codexShunMu.Lock()
+	nLapsed := len(codexNoDelta)
+	codexShunMu.Unlock()
+	if nLapsed != 0 {
+		t.Errorf("codexNoDelta has %d entries; want 0 after response.metadata prelude", nLapsed)
 	}
 }

@@ -333,7 +333,7 @@ func prevEchoed(res *http.Response, id string) bool {
 		for {
 			line, err := br.ReadBytes('\n')
 			if data, has := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:")); has {
-				if v := topGet(data, "type").String(); v != "codex.rate_limits" && v != "codex.response.metadata" {
+				if v := topGet(data, "type").String(); !isCodexPrelude(v) {
 					ok = v == "response.created" && topGet(data, "response").Get("previous_response_id").String() == id
 					break
 				}

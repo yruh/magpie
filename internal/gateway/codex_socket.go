@@ -613,6 +613,18 @@ func (t codexSocket) socket(req *http.Request, msg []byte, key string, shape *co
 	return t.turn(req, k, msg, shape, false, "")
 }
 
+// isCodexPrelude reports whether kind is a prelude frame that may arrive
+// ahead of response.created (rate limits, metadata headers, or keepalive).
+// Relays such as codex-proxy-rs and magpie's own socketTurnWriter emit
+// response.metadata before codex.response.metadata and response.created.
+func isCodexPrelude(kind string) bool {
+	switch kind {
+	case "codex.rate_limits", "codex.response.metadata", "response.metadata", "keepalive":
+		return true
+	}
+	return false
+}
+
 // turn sends msg on k and reads the frames ahead of the reply proper. On
 // a kept socket (reused), whatever fails before the reply is handed on
 // is errCodexSocketAgain. after is the response a relay's delta was sent
@@ -680,7 +692,7 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 		switch kind {
 		case "codex.rate_limits":
 			codexLimitHeaders(header, frame)
-		case "codex.response.metadata":
+		case "codex.response.metadata", "response.metadata":
 			topGet(frame, "headers").ForEach(func(k, v gjson.Result) bool {
 				if header.Get(k.String()) == "" {
 					header.Set(k.String(), v.String())
@@ -707,7 +719,7 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 				return res, nil
 			}
 		}
-		if after != "" && kind != "codex.rate_limits" && kind != "codex.response.metadata" &&
+		if after != "" && !isCodexPrelude(kind) &&
 			(kind != "response.created" || topGet(frame, "response").Get("previous_response_id").String() != after) {
 			// a relay that answers the new input alone as a whole
 			// conversation: nothing has been handed on, and the turn goes
@@ -717,7 +729,7 @@ func (t codexSocket) turn(req *http.Request, k *codexKept, msg []byte, shape *co
 			return nil, errCodexSocketAgain
 		}
 		body.pending = append(body.pending, sseEvent(kind, frame)...)
-		if kind != "codex.rate_limits" && kind != "codex.response.metadata" {
+		if !isCodexPrelude(kind) {
 			break
 		}
 	}
