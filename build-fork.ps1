@@ -69,7 +69,7 @@ if ($Install) {
         Write-Host "    旧版已备份至: $bakExe"
     }
     Copy-Item (Join-Path $PSScriptRoot "dist\magpie-windows-amd64.exe") $targetExe -Force
-    Start-Process -FilePath $targetExe -ArgumentList "app"
-    Start-Sleep -Seconds 3
+    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$targetExe`" app" } | Out-Null
+    Start-Sleep -Seconds 4
     & (Join-Path $targetDir "magpie.com") status
 }
